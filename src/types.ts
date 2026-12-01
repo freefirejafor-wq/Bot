@@ -65,5 +65,7 @@ export interface ChatSession {
   customSystemPrompt?: string;
   reasoningDepth: ReasoningDepth;
   useWebSearch: boolean;
+  debateMode?: boolean;
+  debateRounds?: number;
   messages: ChatMessage[];
 }

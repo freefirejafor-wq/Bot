@@ -1,0 +1,9 @@
+{
+  "name": "NoTrack Studio — Unlimited Private AI & Telegram Agent",
+  "short_name": "NoTrack Studio",
+  "description": "Zero-login private AI workspace with multi-model debate, live HTML sandbox, math rendering, and autonomous Telegram AI agent.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#4f46e5"
+}

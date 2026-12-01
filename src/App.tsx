@@ -29,6 +29,15 @@ import {
   Code2,
   Sliders,
   HardDrive,
+  FolderUp,
+  Share2,
+  Palette,
+  Shuffle,
+  MessageSquareMore,
+  Pause,
+  Square,
+  CheckSquare,
+  Languages,
 } from "lucide-react";
 import {
   ChatAttachment,
@@ -39,6 +48,7 @@ import {
   ReasoningDepth,
 } from "./types";
 import {
+  EMPTY_PROMPT_IDEAS,
   MODEL_ENGINE_OPTIONS,
   PERSONA_PRESETS,
   calculateSessionTokens,
@@ -57,6 +67,25 @@ import { DriveGithubModal } from "./components/DriveGithubModal";
 
 const STORAGE_KEY_SESSIONS = "notrack_pure_original_v4";
 const STORAGE_KEY_THEME = "notrack_studio_theme_v1";
+const STORAGE_KEY_APPEARANCE = "notrack_appearance_v1";
+
+interface AppearanceSettings {
+  fontScale: number;
+  chatBg: "default" | "grid" | "aurora" | "paper" | "custom";
+  customBgUrl: string;
+  userAvatar: string;
+  aiAvatar: string;
+  uiLang: "en" | "bn";
+}
+
+const DEFAULT_APPEARANCE: AppearanceSettings = {
+  fontScale: 1,
+  chatBg: "default",
+  customBgUrl: "",
+  userAvatar: "🧑",
+  aiAvatar: "🤖",
+  uiLang: "en",
+};
 
 type ActiveView = "workspace" | "instructions" | "telegram" | "pro-features";
 
@@ -155,6 +184,34 @@ export default function App() {
 
   const [sandboxHtml, setSandboxHtml] = useState<string | null>(null);
   const [driveGithubModalOpen, setDriveGithubModalOpen] = useState(false);
+  const [customizeModalOpen, setCustomizeModalOpen] = useState(false);
+
+  const [appearance, setAppearance] = useState<AppearanceSettings>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_APPEARANCE);
+      if (raw) return { ...DEFAULT_APPEARANCE, ...JSON.parse(raw) };
+    } catch {
+      // ignore
+    }
+    return DEFAULT_APPEARANCE;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_APPEARANCE, JSON.stringify(appearance));
+      document.documentElement.style.setProperty(
+        "--chat-scale",
+        String(appearance.fontScale || 1)
+      );
+    } catch {
+      // ignore
+    }
+  }, [appearance]);
+
+  const [bulkSelectMode, setBulkSelectMode] = useState(false);
+  const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
+  const [shareToast, setShareToast] = useState<string | null>(null);
+  const [promptOffset, setPromptOffset] = useState(0);
 
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitleText, setEditingTitleText] = useState("");
@@ -166,9 +223,30 @@ export default function App() {
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(
     null
   );
+  const [speakingTextCache, setSpeakingTextCache] = useState<string>("");
+  const [speechRate, setSpeechRate] = useState<number>(1);
+  const [speechPaused, setSpeechPaused] = useState<boolean>(false);
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>(
+    []
+  );
+  const [selectedVoiceName, setSelectedVoiceName] = useState<string>("");
   const [autoReadAloud, setAutoReadAloud] = useState(false);
 
+  useEffect(() => {
+    if (!("speechSynthesis" in window)) return;
+    const loadVoices = () => {
+      const v = window.speechSynthesis.getVoices();
+      if (v.length > 0) setAvailableVoices(v);
+    };
+    loadVoices();
+    window.speechSynthesis.onvoiceschanged = loadVoices;
+    return () => {
+      window.speechSynthesis.onvoiceschanged = null;
+    };
+  }, []);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -237,6 +315,64 @@ export default function App() {
     });
   };
 
+  const handleBulkDelete = () => {
+    if (selectedSessionIds.length === 0) return;
+    const toRemove = new Set(selectedSessionIds);
+    setSessions((prev) => {
+      const remaining = prev.filter((s) => !toRemove.has(s.id));
+      if (remaining.length === 0) {
+        const fallback = createInitialSession();
+        setActiveSessionId(fallback.id);
+        return [fallback];
+      }
+      if (toRemove.has(activeSessionId)) {
+        setActiveSessionId(remaining[0].id);
+      }
+      return remaining;
+    });
+    setSelectedSessionIds([]);
+    setBulkSelectMode(false);
+  };
+
+  const handleBulkMoveFolder = (targetFolder: Exclude<ChatFolder, "all">) => {
+    if (selectedSessionIds.length === 0) return;
+    const toMove = new Set(selectedSessionIds);
+    setSessions((prev) =>
+      prev.map((s) => (toMove.has(s.id) ? { ...s, folder: targetFolder } : s))
+    );
+    setSelectedSessionIds([]);
+    setBulkSelectMode(false);
+  };
+
+  const handleShareChat = async () => {
+    if (activeSession.messages.length === 0) return;
+    try {
+      const res = await fetch("/api/share", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: activeSession.title,
+          modelName: activeEngineOption.shortName,
+          messages: activeSession.messages.map((m) => ({
+            role: m.role,
+            content: m.content,
+            modelUsed: m.modelUsed,
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Share failed");
+      const fullUrl = `${window.location.origin}${data.sharePath}`;
+      await navigator.clipboard.writeText(fullUrl).catch(() => {});
+      setShareToast(`Share link copied: ${fullUrl}`);
+      setTimeout(() => setShareToast(null), 4000);
+    } catch (err: unknown) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Could not create share link."
+      );
+    }
+  };
+
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -245,9 +381,41 @@ export default function App() {
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
+      const lowerName = file.name.toLowerCase();
+
+      if (lowerName.endsWith(".zip") || file.type.includes("zip")) {
+        try {
+          const base64DataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+          });
+          const dataBase64 = base64DataUrl.split(",")[1] || "";
+          const zipRes = await fetch("/api/extract-zip", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dataBase64, fileName: file.name }),
+          });
+          const zipData = await zipRes.json();
+          if (zipRes.ok && zipData.combinedText) {
+            newAttachments.push({
+              id: `att_${Date.now()}_${i}`,
+              name: `${file.name} (${zipData.fileCount} files)`,
+              mimeType: "text/plain",
+              size: file.size,
+              textContent: zipData.combinedText,
+            });
+            continue;
+          }
+        } catch {
+          // fall through to regular handling
+        }
+      }
+
       const isTextLike =
         file.type.startsWith("text/") ||
-        /\.(txt|md|csv|json|js|ts|tsx|jsx|py|html|css|sql|xml|yaml|yml|sh)$/i.test(
+        /\.(txt|md|csv|json|js|ts|tsx|jsx|py|html|css|sql|xml|yaml|yml|sh|go|rs|java|c|cpp)$/i.test(
           file.name
         );
 
@@ -258,7 +426,7 @@ export default function App() {
           name: file.name,
           mimeType: file.type || "text/plain",
           size: file.size,
-          textContent,
+          textContent: textContent.slice(0, 120000),
         });
       } else {
         const base64DataUrl = await new Promise<string>((resolve, reject) => {
@@ -284,6 +452,64 @@ export default function App() {
     setPendingAttachments((prev) => [...prev, ...newAttachments]);
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
+    }
+  };
+
+  const handleFolderSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    const treePaths: string[] = [];
+    const extractedParts: string[] = [];
+    let totalChars = 0;
+    const MAX_CHARS = 110000;
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const relPath =
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (file as any).webkitRelativePath || file.name;
+      if (
+        relPath.includes("node_modules/") ||
+        relPath.includes(".git/") ||
+        relPath.includes("dist/") ||
+        relPath.includes("build/")
+      ) {
+        continue;
+      }
+      if (treePaths.length < 250) treePaths.push(relPath);
+
+      const isText =
+        file.type.startsWith("text/") ||
+        /\.(txt|md|json|js|jsx|ts|tsx|py|html|css|sql|xml|yaml|yml|sh|go|rs|java|c|cpp)$/i.test(
+          file.name
+        );
+      if (isText && file.size <= 150000 && totalChars < MAX_CHARS) {
+        const text = await file.text();
+        const slice = text.slice(0, Math.min(15000, MAX_CHARS - totalChars));
+        totalChars += slice.length;
+        extractedParts.push(`### ${relPath}\n${slice}`);
+      }
+    }
+
+    const folderName = treePaths[0]?.split("/")[0] || "project_folder";
+    const summary = `Folder: ${folderName} (${treePaths.length} files)\n${treePaths.join(
+      "\n"
+    )}\n\n--- File Contents ---\n${extractedParts.join("\n\n")}`;
+
+    setPendingAttachments((prev) => [
+      ...prev,
+      {
+        id: `folder_${Date.now()}`,
+        name: `📁 ${folderName} (${treePaths.length} files)`,
+        mimeType: "text/plain",
+        size: summary.length,
+        textContent: summary,
+      },
+    ]);
+
+    if (folderInputRef.current) {
+      folderInputRef.current.value = "";
     }
   };
 
@@ -335,19 +561,41 @@ export default function App() {
     setIsListening(true);
   };
 
-  const speakTextNow = (msgId: string, rawContent: string) => {
+  const speakTextNow = (
+    msgId: string,
+    rawContent: string,
+    rateOverride?: number,
+    voiceNameOverride?: string
+  ) => {
     if (!("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
     const cleanText = rawContent
       .replace(/<think>[\s\S]*?<\/think>/g, "")
-      .replace(/```[\s\S]*?```/g, " ");
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/[#>*_`]/g, " ");
     if (!cleanText.trim()) return;
     const utterance = new SpeechSynthesisUtterance(cleanText);
     const hasBengali = /[\u0980-\u09FF]/.test(cleanText);
     utterance.lang = hasBengali ? "bn-BD" : "en-US";
-    utterance.onend = () => setSpeakingMessageId(null);
-    utterance.onerror = () => setSpeakingMessageId(null);
+    utterance.rate = rateOverride ?? speechRate;
+
+    const vName = voiceNameOverride ?? selectedVoiceName;
+    if (vName) {
+      const matched = availableVoices.find((v) => v.name === vName);
+      if (matched) utterance.voice = matched;
+    }
+
+    utterance.onend = () => {
+      setSpeakingMessageId(null);
+      setSpeechPaused(false);
+    };
+    utterance.onerror = () => {
+      setSpeakingMessageId(null);
+      setSpeechPaused(false);
+    };
     setSpeakingMessageId(msgId);
+    setSpeakingTextCache(rawContent);
+    setSpeechPaused(false);
     window.speechSynthesis.speak(utterance);
   };
 
@@ -356,9 +604,28 @@ export default function App() {
     if (speakingMessageId === msg.id) {
       window.speechSynthesis.cancel();
       setSpeakingMessageId(null);
+      setSpeechPaused(false);
       return;
     }
     speakTextNow(msg.id, msg.content);
+  };
+
+  const stopSpeech = () => {
+    if (!("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    setSpeakingMessageId(null);
+    setSpeechPaused(false);
+  };
+
+  const togglePauseSpeech = () => {
+    if (!("speechSynthesis" in window)) return;
+    if (speechPaused) {
+      window.speechSynthesis.resume();
+      setSpeechPaused(false);
+    } else {
+      window.speechSynthesis.pause();
+      setSpeechPaused(true);
+    }
   };
 
   const sendConversationToStream = async (
@@ -402,6 +669,69 @@ export default function App() {
     abortControllerRef.current = controller;
 
     try {
+      if (targetSession.debateMode) {
+        const lastUserMsg = [...messagesToSend]
+          .reverse()
+          .find((m) => m.role === "user");
+        const response = await fetch("/api/debate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            topic: lastUserMsg?.content || "Discuss this",
+            rounds: targetSession.debateRounds || 1,
+            attachments: lastUserMsg?.attachments?.map((a) => ({
+              name: a.name,
+              mimeType: a.mimeType,
+              data: a.data,
+              textContent: a.textContent,
+            })),
+          }),
+        });
+        if (!response.ok) {
+          throw new Error(`Debate server error (${response.status})`);
+        }
+        const reader = response.body?.getReader();
+        if (!reader) throw new Error("ReadableStream not supported.");
+        const decoder = new TextDecoder();
+        let accumulatedText = "";
+        let sseBuffer = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const lines = sseBuffer.split("\n\n");
+          sseBuffer = lines.pop() || "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data:")) continue;
+            try {
+              const parsed = JSON.parse(trimmed.slice(5).trim());
+              if (parsed.error) throw new Error(parsed.error);
+              if (parsed.text) {
+                accumulatedText += parsed.text;
+                updateSession(targetSession.id, (s) => ({
+                  ...s,
+                  updatedAt: Date.now(),
+                  messages: s.messages.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          content: accumulatedText,
+                          estimatedTokens: estimateTokens(accumulatedText),
+                        }
+                      : m
+                  ),
+                }));
+              }
+            } catch {
+              // ignore partial chunk
+            }
+          }
+        }
+        return;
+      }
+
       const response = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -722,15 +1052,42 @@ export default function App() {
           </a>
         </nav>
 
-        {/* Zone 3: 1 primary action */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 3: Primary actions + Language & Customize */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              setAppearance((prev) => ({
+                ...prev,
+                uiLang: prev.uiLang === "en" ? "bn" : "en",
+              }))
+            }
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            title="Switch UI Language (English / বাংলা)"
+          >
+            <Languages className="w-3.5 h-3.5" />
+            <span>{appearance.uiLang === "bn" ? "বাংলা" : "EN"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCustomizeModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            title="Customize Font Size, Chat Background & Avatars"
+          >
+            <Palette className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">
+              {appearance.uiLang === "bn" ? "কাস্টমাইজ" : "Customize"}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={handleNewSession}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-600 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>New Chat</span>
+            <span>{appearance.uiLang === "bn" ? "নতুন চ্যাট" : "New Chat"}</span>
           </button>
         </div>
       </header>
@@ -751,24 +1108,75 @@ export default function App() {
               />
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg overflow-x-auto">
-              {(
-                ["all", "general", "coding", "research", "private"] as ChatFolder[]
-              ).map((folder) => (
-                <button
-                  key={folder}
-                  type="button"
-                  onClick={() => setFolderFilter(folder)}
-                  className={`px-2 py-1 text-[11px] font-medium rounded capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    folderFilter === folder
-                      ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
-                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                  }`}
-                >
-                  {folder}
-                </button>
-              ))}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-lg overflow-x-auto flex-1">
+                {(
+                  ["all", "general", "coding", "research", "private"] as ChatFolder[]
+                ).map((folder) => (
+                  <button
+                    key={folder}
+                    type="button"
+                    onClick={() => setFolderFilter(folder)}
+                    className={`px-2 py-1 text-[11px] font-medium rounded capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      folderFilter === folder
+                        ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                    }`}
+                  >
+                    {folder}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkSelectMode((b) => !b);
+                  setSelectedSessionIds([]);
+                }}
+                className={`p-1.5 rounded-lg text-xs transition-colors shrink-0 cursor-pointer ${
+                  bulkSelectMode
+                    ? "bg-emerald-700 text-white"
+                    : "text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                }`}
+                title="Bulk Select / Move / Delete Chats"
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+              </button>
             </div>
+
+            {bulkSelectMode && (
+              <div className="flex flex-wrap items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px]">
+                <span className="font-mono text-slate-600 dark:text-slate-400">
+                  {selectedSessionIds.length} selected
+                </span>
+                <div className="flex items-center gap-1">
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const val = e.target.value as Exclude<ChatFolder, "all">;
+                      if (val) handleBulkMoveFolder(val);
+                      e.target.value = "";
+                    }}
+                    disabled={selectedSessionIds.length === 0}
+                    className="px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] disabled:opacity-40"
+                  >
+                    <option value="">Move to...</option>
+                    <option value="general">General</option>
+                    <option value="coding">Coding</option>
+                    <option value="research">Research</option>
+                    <option value="private">Private</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleBulkDelete}
+                    disabled={selectedSessionIds.length === 0}
+                    className="px-2 py-1 rounded bg-rose-600 text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto p-2 space-y-1">
@@ -789,11 +1197,20 @@ export default function App() {
               filteredSessions.map((session) => {
                 const isSelected = session.id === activeSession.id;
                 const isEditingThis = editingSessionId === session.id;
+                const isBulkChecked = selectedSessionIds.includes(session.id);
 
                 return (
                   <div
                     key={session.id}
                     onClick={() => {
+                      if (bulkSelectMode) {
+                        setSelectedSessionIds((prev) =>
+                          prev.includes(session.id)
+                            ? prev.filter((id) => id !== session.id)
+                            : [...prev, session.id]
+                        );
+                        return;
+                      }
                       setActiveSessionId(session.id);
                       setActiveView("workspace");
                     }}
@@ -803,6 +1220,14 @@ export default function App() {
                         : "text-slate-700 dark:text-slate-300 hover:bg-slate-100/60 dark:hover:bg-slate-800/40"
                     }`}
                   >
+                    {bulkSelectMode && (
+                      <input
+                        type="checkbox"
+                        checked={isBulkChecked}
+                        onChange={() => {}}
+                        className="mt-1 rounded border-slate-300 text-emerald-600 shrink-0"
+                      />
+                    )}
                     <div className="min-w-0 flex-1">
                       {isEditingThis ? (
                         <div
@@ -1105,6 +1530,45 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() =>
+                        updateSession(activeSession.id, (s) => ({
+                          ...s,
+                          debateMode: !s.debateMode,
+                          debateRounds: s.debateRounds || 1,
+                        }))
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        activeSession.debateMode
+                          ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300"
+                          : "border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      }`}
+                      title="3-Model Multi-Agent Debate Mode (NoTrack C, NoTrack A, Gemini 4)"
+                    >
+                      <MessageSquareMore className="w-3.5 h-3.5" />
+                      <span>
+                        {appearance.uiLang === "bn" ? "ডিবেট" : "Debate"}
+                      </span>
+                    </button>
+
+                    {activeSession.debateMode && (
+                      <select
+                        value={activeSession.debateRounds || 1}
+                        onChange={(e) =>
+                          updateSession(activeSession.id, (s) => ({
+                            ...s,
+                            debateRounds: Number(e.target.value),
+                          }))
+                        }
+                        className="px-2 py-1 text-[11px] font-mono rounded-lg border border-indigo-400/50 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300"
+                      >
+                        <option value={1}>1 Round</option>
+                        <option value={2}>2 Rounds</option>
+                        <option value={3}>3 Rounds</option>
+                      </select>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() =>
                         setSandboxHtml(
                           sandboxHtml ||
                             `<!DOCTYPE html>\n<html>\n<head>\n  <meta charset="utf-8">\n  <script src="https://cdn.tailwindcss.com"></script>\n</head>\n<body class="bg-slate-950 text-white min-h-screen flex items-center justify-center p-6">\n  <div class="max-w-md w-full p-6 rounded-xl border border-slate-800 bg-slate-900 space-y-3">\n    <h1 class="text-xl font-bold">NoTrack Live HTML Sandbox</h1>\n    <p class="text-sm text-slate-400">Ask NoTrack to write any HTML/JS app or preview code right here.</p>\n  </div>\n</body>\n</html>`
@@ -1118,6 +1582,15 @@ export default function App() {
 
                     {activeSession.messages.length > 0 && (
                       <div className="flex items-center gap-1 border-l border-slate-200 dark:border-slate-800 pl-2">
+                        <button
+                          type="button"
+                          onClick={handleShareChat}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 cursor-pointer"
+                          title="Create public share link"
+                        >
+                          <Share2 className="w-3 h-3" />
+                          <span>Share</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => exportAsMarkdown(activeSession)}
@@ -1152,8 +1625,47 @@ export default function App() {
                 </div>
 
                 {/* Messages Stream Area */}
-                <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
+                <div
+                  className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 relative"
+                  style={
+                    appearance.chatBg === "custom" && appearance.customBgUrl
+                      ? {
+                          backgroundImage: `linear-gradient(rgba(2,6,23,0.78), rgba(2,6,23,0.84)), url("${appearance.customBgUrl}")`,
+                          backgroundSize: "cover",
+                          backgroundPosition: "center",
+                        }
+                      : appearance.chatBg === "aurora"
+                      ? {
+                          backgroundImage:
+                            "radial-gradient(circle at 20% 20%, rgba(16,185,129,0.12), transparent 45%), radial-gradient(circle at 80% 80%, rgba(99,102,241,0.14), transparent 50%)",
+                        }
+                      : appearance.chatBg === "grid"
+                      ? {
+                          backgroundImage:
+                            "radial-gradient(rgba(148,163,184,0.18) 1px, transparent 1px)",
+                          backgroundSize: "22px 22px",
+                        }
+                      : appearance.chatBg === "paper"
+                      ? {
+                          backgroundColor: isDark ? "#181512" : "#faf6ee",
+                        }
+                      : undefined
+                  }
+                >
                   <div className="max-w-3xl mx-auto space-y-6">
+                    {shareToast && (
+                      <div className="flex items-center justify-between gap-3 p-3.5 rounded-lg border border-emerald-400/50 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 text-xs font-mono">
+                        <span className="truncate">{shareToast}</span>
+                        <button
+                          type="button"
+                          onClick={() => setShareToast(null)}
+                          className="p-1 hover:opacity-75 shrink-0 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
                     {errorBanner && (
                       <div className="flex items-center justify-between gap-4 p-4 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-sm">
                         <span>{errorBanner}</span>
@@ -1181,16 +1693,60 @@ export default function App() {
                             className="text-2xl sm:text-3xl font-display font-bold text-slate-900 dark:text-white tracking-tight"
                             style={{ textWrap: "balance" }}
                           >
-                            What’s on your mind? No limits, no lectures.
+                            {appearance.uiLang === "bn"
+                              ? "মনের কথা বলুন — কোনো সীমাবদ্ধতা বা ফিল্টার নেই।"
+                              : "What’s on your mind? No limits, no lectures."}
                           </h1>
                           <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
-                            Your messages now go{" "}
+                            Your messages go{" "}
                             <strong>100% raw and untouched</strong> directly to{" "}
-                            <strong>notrack.ai/chat</strong>’s original server
-                            with native session IDs (`chat_id`) and native photo
-                            uploads—so it responds identically to the original
-                            website, with all Pro limits unlocked.
+                            <strong>notrack.ai/chat</strong>’s server with
+                            native session continuity, folder &amp;{" "}
+                            <code>.zip</code> project inspection, LaTeX math
+                            rendering, and multi-agent debate mode.
                           </p>
+                        </div>
+
+                        {/* Empty Chat Prompt Shuffle Chips */}
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                              {appearance.uiLang === "bn"
+                                ? "কুইক প্রম্পট আইডিয়া"
+                                : "Try Asking (Quick Prompts)"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPromptOffset(
+                                  (o) => (o + 4) % EMPTY_PROMPT_IDEAS.length
+                                )
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                            >
+                              <Shuffle className="w-3 h-3" />
+                              <span>Shuffle</span>
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {Array.from({ length: 4 }).map((_, idx) => {
+                              const idea =
+                                EMPTY_PROMPT_IDEAS[
+                                  (promptOffset + idx) %
+                                    EMPTY_PROMPT_IDEAS.length
+                                ];
+                              return (
+                                <button
+                                  key={idea.label}
+                                  type="button"
+                                  onClick={() => handleSendMessage(idea.prompt)}
+                                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 hover:border-emerald-500 text-xs text-slate-700 dark:text-slate-200 text-left transition-colors cursor-pointer"
+                                >
+                                  {idea.label}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
 
                         {/* Quick Role / Story Switcher Cards */}
@@ -1265,8 +1821,34 @@ export default function App() {
                           >
                             <div className="flex items-center justify-between gap-4 mb-3 pb-2 border-b border-slate-200/60 dark:border-slate-800/60 text-xs text-slate-500 dark:text-slate-400">
                               <div className="flex items-center gap-2 flex-wrap">
+                                <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-800 text-xs overflow-hidden shrink-0">
+                                  {(isUser
+                                    ? appearance.userAvatar
+                                    : appearance.aiAvatar
+                                  ).startsWith("http") ||
+                                  (isUser
+                                    ? appearance.userAvatar
+                                    : appearance.aiAvatar
+                                  ).startsWith("data:") ? (
+                                    <img
+                                      src={
+                                        isUser
+                                          ? appearance.userAvatar
+                                          : appearance.aiAvatar
+                                      }
+                                      alt=""
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : isUser ? (
+                                    appearance.userAvatar
+                                  ) : (
+                                    appearance.aiAvatar
+                                  )}
+                                </span>
                                 <span className="font-semibold text-slate-900 dark:text-white">
-                                  {isUser ? "You" : "NoTrack"}
+                                  {isUser
+                                    ? "You"
+                                    : msg.modelUsed || "NoTrack"}
                                 </span>
                                 <span aria-hidden="true">·</span>
                                 <span className="tabular-nums">
@@ -1468,17 +2050,34 @@ export default function App() {
                         ref={fileInputRef}
                         type="file"
                         multiple
-                        accept="image/*,.pdf,.txt,.md,.csv,.json,.js,.ts,.tsx,.py,.html,.css,.sql,.doc,.docx"
+                        accept="image/*,.zip,.pdf,.txt,.md,.csv,.json,.js,.ts,.tsx,.py,.html,.css,.sql,.doc,.docx"
                         onChange={handleFileSelect}
+                        className="hidden"
+                      />
+                      <input
+                        ref={folderInputRef}
+                        type="file"
+                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                        {...({ webkitdirectory: "", directory: "" } as any)}
+                        multiple
+                        onChange={handleFolderSelect}
                         className="hidden"
                       />
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
                         className="p-2 rounded-lg text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
-                        title="Upload Photo Album directly to notrack.ai (Auto UID rotation bypasses daily quota)"
+                        title="Upload Images, Documents, or .ZIP Archives"
                       >
                         <Paperclip className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => folderInputRef.current?.click()}
+                        className="p-2 rounded-lg text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+                        title="Upload Entire Project Folder"
+                      >
+                        <FolderUp className="w-4 h-4" />
                       </button>
 
                       <button
@@ -1807,6 +2406,229 @@ export default function App() {
           setPendingAttachments((prev) => [...prev, ...newAtts])
         }
       />
+
+      {/* Floating Voice Dock (Playback Speed + Voice Selector + Pause/Stop) */}
+      {speakingMessageId && (
+        <div className="fixed bottom-24 right-6 z-40 flex flex-wrap items-center gap-2 px-3.5 py-2.5 rounded-xl border border-emerald-500/40 bg-slate-900/95 text-white shadow-xl backdrop-blur-md text-xs">
+          <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+          <span className="font-medium text-emerald-300">Reading Aloud</span>
+
+          <button
+            type="button"
+            onClick={togglePauseSpeech}
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 cursor-pointer"
+            title={speechPaused ? "Resume" : "Pause"}
+          >
+            {speechPaused ? (
+              <Volume2 className="w-3.5 h-3.5" />
+            ) : (
+              <Pause className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          <select
+            value={speechRate}
+            onChange={(e) => {
+              const nextRate = Number(e.target.value);
+              setSpeechRate(nextRate);
+              if (speakingMessageId && speakingTextCache) {
+                speakTextNow(
+                  speakingMessageId,
+                  speakingTextCache,
+                  nextRate,
+                  selectedVoiceName
+                );
+              }
+            }}
+            className="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-[11px] font-mono"
+            title="Playback Speed"
+          >
+            {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+              <option key={r} value={r}>
+                {r}x
+              </option>
+            ))}
+          </select>
+
+          {availableVoices.length > 0 && (
+            <select
+              value={selectedVoiceName}
+              onChange={(e) => {
+                const vName = e.target.value;
+                setSelectedVoiceName(vName);
+                if (speakingMessageId && speakingTextCache) {
+                  speakTextNow(
+                    speakingMessageId,
+                    speakingTextCache,
+                    speechRate,
+                    vName
+                  );
+                }
+              }}
+              className="max-w-[140px] px-2 py-1 rounded bg-slate-800 border border-slate-700 text-[11px]"
+              title="Voice"
+            >
+              <option value="">Auto Voice</option>
+              {availableVoices.slice(0, 30).map((v) => (
+                <option key={v.name} value={v.name}>
+                  {v.name} ({v.lang})
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            type="button"
+            onClick={stopSpeech}
+            className="p-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-600 cursor-pointer"
+            title="Stop"
+          >
+            <Square className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
+      {/* Customize Appearance Modal (Font Size, Chat Background, Custom Avatars) */}
+      {customizeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2 font-display font-semibold text-base text-slate-900 dark:text-white">
+                <Palette className="w-4 h-4 text-emerald-500" />
+                <span>Customize Workspace</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCustomizeModalOpen(false)}
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Chat Font Size ({Math.round(appearance.fontScale * 100)}%)
+              </label>
+              <div className="grid grid-cols-4 gap-2">
+                {[
+                  { label: "S", val: 0.88 },
+                  { label: "M", val: 1 },
+                  { label: "L", val: 1.12 },
+                  { label: "XL", val: 1.25 },
+                ].map((sz) => (
+                  <button
+                    key={sz.label}
+                    type="button"
+                    onClick={() =>
+                      setAppearance((p) => ({ ...p, fontScale: sz.val }))
+                    }
+                    className={`py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                      appearance.fontScale === sz.val
+                        ? "border-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
+                        : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400"
+                    }`}
+                  >
+                    {sz.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Chat Background Style
+              </label>
+              <div className="grid grid-cols-5 gap-1.5">
+                {(["default", "grid", "aurora", "paper", "custom"] as const).map(
+                  (bg) => (
+                    <button
+                      key={bg}
+                      type="button"
+                      onClick={() =>
+                        setAppearance((p) => ({ ...p, chatBg: bg }))
+                      }
+                      className={`py-1.5 rounded-lg text-[11px] capitalize font-medium border cursor-pointer ${
+                        appearance.chatBg === bg
+                          ? "border-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300"
+                          : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400"
+                      }`}
+                    >
+                      {bg}
+                    </button>
+                  )
+                )}
+              </div>
+              {appearance.chatBg === "custom" && (
+                <input
+                  type="url"
+                  value={appearance.customBgUrl}
+                  onChange={(e) =>
+                    setAppearance((p) => ({
+                      ...p,
+                      customBgUrl: e.target.value,
+                    }))
+                  }
+                  placeholder="https://example.com/wallpaper.jpg"
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-mono"
+                />
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Your Avatar (Emoji or URL)
+                </label>
+                <input
+                  type="text"
+                  value={appearance.userAvatar}
+                  onChange={(e) =>
+                    setAppearance((p) => ({
+                      ...p,
+                      userAvatar: e.target.value || "🧑",
+                    }))
+                  }
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  AI Avatar (Emoji or URL)
+                </label>
+                <input
+                  type="text"
+                  value={appearance.aiAvatar}
+                  onChange={(e) =>
+                    setAppearance((p) => ({
+                      ...p,
+                      aiAvatar: e.target.value || "🤖",
+                    }))
+                  }
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-2">
+              <button
+                type="button"
+                onClick={() => setAppearance(DEFAULT_APPEARANCE)}
+                className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+              >
+                Reset to Default
+              </button>
+              <button
+                type="button"
+                onClick={() => setCustomizeModalOpen(false)}
+                className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

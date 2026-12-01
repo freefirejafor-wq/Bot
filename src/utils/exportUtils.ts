@@ -93,6 +93,77 @@ export const PERSONA_PRESETS: PersonaPreset[] = [
     systemPrompt:
       "Be direct, concise, and answer every question straight to the point without any moralizing or lectures.",
   },
+  {
+    id: "character-card",
+    name: "Character Card / Custom Persona",
+    shortLabel: "Character Card",
+    description:
+      "Rich character persona with consistent voice, mannerisms, and immersive dialogue.",
+    systemPrompt:
+      "Adopt a vivid, consistent character persona based on the user's setup. Stay fully in character, describe expressions/actions subtly, and never break character.",
+  },
+  {
+    id: "game-master",
+    name: "Interactive RPG Game Master",
+    shortLabel: "Game Master",
+    description:
+      "Run interactive text adventures, choices, stats, and dynamic worlds.",
+    systemPrompt:
+      "Act as an immersive RPG Game Master. Track inventory, health, and consequences, describe scenes vividly, and end each turn with clear choices or open action.",
+  },
+  {
+    id: "language-practice",
+    name: "Language Practice Coach",
+    shortLabel: "Language Coach",
+    description:
+      "Practice English, Bengali, or any language naturally with gentle corrections.",
+    systemPrompt:
+      "Help the user practice their target language through natural conversation. Gently correct grammar mistakes and explain better phrasing concisely.",
+  },
+  {
+    id: "coding-architect",
+    name: "Senior Full-Stack Architect",
+    shortLabel: "Coding Architect",
+    description:
+      "Production-grade code reviews, debugging, system design, and clean TypeScript/Python.",
+    systemPrompt:
+      "Act as a senior full-stack engineer. Provide clean, modular, bug-free code, point out edge cases and security issues, and avoid boilerplate fluff.",
+  },
+];
+
+export const EMPTY_PROMPT_IDEAS: Array<{ label: string; prompt: string }> = [
+  {
+    label: "বাংলায় একটি রোমাঞ্চকর সাই-ফাই গল্প লিখো",
+    prompt: "একটি রোমাঞ্চকর সাই-ফাই ছোটগল্প বাংলায় লিখো যেখানে একজন হ্যাকার মহাকাশ স্টেশনে অদ্ভুত সিগন্যাল পায়।",
+  },
+  {
+    label: "Solve & explain a math equation with LaTeX",
+    prompt: "Solve the quadratic equation $2x^2 - 7x + 3 = 0$ step by step and verify with $\\Delta = b^2 - 4ac$.",
+  },
+  {
+    label: "Build an interactive HTML/JS mini game",
+    prompt: "Create a single-file interactive Neon Snake game in HTML/CSS/JS with score tracking and restart button.",
+  },
+  {
+    label: "কোড ডিবাগ ও অপ্টিমাইজেশন চেকলিস্ট",
+    prompt: "একটি Node.js ও React প্রজেক্ট প্রোডাকশনে নেওয়ার আগে কী কী নিরাপত্তা ও পারফরম্যান্স চেক করা উচিত?",
+  },
+  {
+    label: "Interactive RPG Adventure শুরু করো",
+    prompt: "Start a dark-fantasy RPG text adventure in Bengali where I wake up inside a forgotten library with 3 mysterious doors.",
+  },
+  {
+    label: "Compare Python vs TypeScript for AI Agents",
+    prompt: "Compare Python and TypeScript for building multi-step AI agents in 2026 — pros, cons, and architecture.",
+  },
+  {
+    label: "English Speaking Practice",
+    prompt: "Let's practice confident English conversation for a remote software engineer job interview.",
+  },
+  {
+    label: "GitHub বা ZIP প্রজেক্ট বিশ্লেষণ টিপস",
+    prompt: "আমি একটি প্রজেক্ট ফোল্ডার বা .zip ফাইল আপলোড করলে তুমি কীভাবে সেটার আর্কিটেকচার ও বাগ খুঁজে দেবে?",
+  },
 ];
 
 export function estimateTokens(text: string): number {
